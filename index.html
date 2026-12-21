@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Funhang FB-C2 續航估算 & 地圖導航</title>
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="description" content="Funhang FB-C2 48V 13S 鋰電池電壓換算、爬坡耗電模擬與 Google Maps 路線可達性評估" />
+  <!-- iPhone 主畫面 App (PWA) 設定 -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="FB-C2 續航" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png?v=2" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png?v=2" />
+  <link rel="apple-touch-icon-precomposed" href="./apple-touch-icon.png?v=2" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg?v=2" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png?v=2" />
+  <link rel="manifest" href="./manifest.json?v=2" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon" aria-hidden="true">⚡</div>
+      <div>
+        <h1>Funhang FB-C2 續航估算器</h1>
+        <p class="subtitle">48V 13S 鋰電池電壓換算 · 爬坡耗電模擬 · Google Maps 路線評估</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <div class="unit-toggle" role="group" aria-label="距離單位">
+        <button type="button" id="unitKmBtn" class="active">km</button>
+        <button type="button" id="unitMiBtn">mi</button>
+      </div>
+      <button type="button" id="openSettingsBtn" class="btn btn-outline">
+        <span class="dot" id="mapModeDot"></span>
+        <span id="mapModeLabel">地圖與 API 設定</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- 左側控制面板 -->
+    <section class="panel controls-panel">
+      <!-- 1. 電壓輸入與剩餘電量總覽 -->
+      <div class="card hero-card">
+        <div class="card-header">
+          <h2>目前電池電壓</h2>
+          <span class="badge" id="bikeSpecBadge">48V · 7.8Ah · 374.4Wh</span>
+        </div>
+
+        <div class="voltage-input-row">
+          <div class="voltage-number-wrap">
+            <input type="number" id="voltageInput" min="38" max="55" step="0.1" value="49.2" inputmode="decimal" />
+            <span class="unit">V</span>
+          </div>
+          <div class="sag-select-wrap">
+            <label for="sagSelect">量測狀態（壓降補償）</label>
+            <select id="sagSelect">
+              <option value="0">靜止量測（停車 &gt; 5 分鐘，0V）</option>
+              <option value="0.8">低速滑行 / 剛停車（+0.8V）</option>
+              <option value="1.5">中度助力行駛中（+1.5V）</option>
+              <option value="2.5">全油門 / 上坡負載中（+2.5V）</option>
+              <option value="custom">自訂壓降補償…</option>
+            </select>
+            <input type="number" id="sagCustomInput" class="hidden compact-input" min="0" max="6" step="0.1" value="1.5" placeholder="補償伏特 (V)" />
+          </div>
+        </div>
+
+        <div class="slider-wrap">
+          <input type="range" id="voltageSlider" min="39.0" max="54.6" step="0.1" value="49.2" />
+          <div class="slider-ticks">
+            <span>39.0V (斷電)</span>
+            <span>45.5V (20%)</span>
+            <span>48.2V (50%)</span>
+            <span>54.6V (滿電)</span>
+          </div>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-box">
+            <span class="stat-label">預估電量</span>
+            <span class="stat-value" id="socValue">--%</span>
+            <span class="stat-sub" id="cellVoltageText">單芯 --V</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">可用能量</span>
+            <span class="stat-value" id="usableWhValue">-- Wh</span>
+            <span class="stat-sub" id="reserveNote">已扣除保留電量</span>
+          </div>
+          <div class="stat-box accent">
+            <span class="stat-label">預估剩餘里程</span>
+            <span class="stat-value" id="rangeValue">-- km</span>
+            <span class="stat-sub" id="efficiencyText">耗電 -- Wh/km</span>
+          </div>
+        </div>
+
+        <div class="battery-bar-wrap" aria-label="剩餘電量進度條">
+          <div class="battery-bar-fill" id="batteryBarFill"></div>
+          <div class="battery-bar-reserve" id="batteryBarReserve"></div>
+        </div>
+        <div class="voltage-hint" id="voltageHint"></div>
+      </div>
+
+      <!-- 2. 騎乘模式與環境參數 -->
+      <div class="card">
+        <div class="card-header">
+          <h2>騎乘模式與條件</h2>
+          <button type="button" id="resetParamsBtn" class="btn-link">恢復預設</button>
+        </div>
+
+        <div class="mode-grid" role="radiogroup" aria-label="騎乘模式">
+          <button type="button" class="mode-btn" data-mode="throttle">
+            <strong>純電門</strong>
+            <span>約 30–32 km/h</span>
+            <small>~12.5 Wh/km</small>
+          </button>
+          <button type="button" class="mode-btn" data-mode="pasHigh">
+            <strong>PAS 4–5</strong>
+            <span>高輔助 25–30 km/h</span>
+            <small>~9.5 Wh/km</small>
+          </button>
+          <button type="button" class="mode-btn active" data-mode="pasMid">
+            <strong>PAS 2–3</strong>
+            <span>中輔助 20–25 km/h</span>
+            <small>~6.8 Wh/km</small>
+          </button>
+          <button type="button" class="mode-btn" data-mode="pasLow">
+            <strong>PAS 1 省電</strong>
+            <span>輕輔助 16–20 km/h</span>
+            <small>~4.8 Wh/km</small>
+          </button>
+        </div>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="riderWeightInput">騎士 + 載重 (kg)</label>
+            <input type="number" id="riderWeightInput" min="35" max="150" step="1" value="75" />
+          </div>
+          <div class="field">
+            <label for="tempSelect">環境氣溫</label>
+            <select id="tempSelect">
+              <option value="1.0">溫暖 (20–30°C，100%)</option>
+              <option value="0.93">微涼 (10–20°C，93%)</option>
+              <option value="0.82">偏冷 (0–10°C，82%)</option>
+              <option value="0.68">嚴寒 (&lt; 0°C，68%)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="windSelect">風勢狀況</label>
+            <select id="windSelect">
+              <option value="0.92">順風 (-8% 耗電)</option>
+              <option value="1.0" selected>無風 / 一般</option>
+              <option value="1.12">微逆風 (+12% 耗電)</option>
+              <option value="1.25">強逆風 (+25% 耗電)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="reserveInput">安全保留電量 (%)</label>
+            <input type="number" id="reserveInput" min="0" max="40" step="5" value="10" />
+          </div>
+        </div>
+
+        <details class="advanced-details">
+          <summary>電池規格、健康度與校正參數</summary>
+          <div class="form-grid">
+            <div class="field">
+              <label for="batteryPresetSelect">電池容量版本</label>
+              <select id="batteryPresetSelect">
+                <option value="7.8" selected>原廠 FB-C2 / EB-C2 (48V 7.8Ah / 374.4Wh)</option>
+                <option value="10.4">升級版 (48V 10.4Ah / 499.2Wh)</option>
+                <option value="13">長續航版 (48V 13Ah / 624Wh)</option>
+                <option value="custom">自訂容量 (Wh)</option>
+              </select>
+            </div>
+            <div class="field hidden" id="customWhField">
+              <label for="customWhInput">自訂電池總能量 (Wh)</label>
+              <input type="number" id="customWhInput" min="150" max="1500" step="10" value="374.4" />
+            </div>
+            <div class="field">
+              <label for="sohInput">電池健康度 SOH (%)</label>
+              <input type="number" id="sohInput" min="60" max="100" step="1" value="95" />
+            </div>
+            <div class="field">
+              <label for="cutoffInput">保護斷電電壓 (V)</label>
+              <input type="number" id="cutoffInput" min="39.0" max="44.0" step="0.5" value="40.0" />
+            </div>
+            <div class="field">
+              <label for="calibrationFactorInput">實測耗電校正倍率</label>
+              <input type="number" id="calibrationFactorInput" min="0.5" max="2.0" step="0.05" value="1.0" />
+            </div>
+          </div>
+          <p class="tiny-note">
+            Funhang FB-C2 原廠規格：48V 13S 鋰電池 374.4Wh（7.8Ah）、滿電 54.6V、車重約 28.6kg (63 lbs)、500W 馬達（峰值 1000W）。
+          </p>
+        </details>
+      </div>
+
+      <!-- 3. 實測紀錄自動校正 -->
+      <div class="card">
+        <div class="card-header">
+          <h2>騎乘紀錄校正（選填）</h2>
+          <button type="button" id="clearLogsBtn" class="btn-link">清除紀錄</button>
+        </div>
+        <p class="tiny-note">輸入某次騎乘前後的靜止電壓與距離，系統會幫你算出屬於你與這台車的真實耗電。</p>
+        <div class="log-form">
+          <input type="number" id="logStartV" step="0.1" placeholder="出發 V" />
+          <input type="number" id="logEndV" step="0.1" placeholder="到達 V" />
+          <input type="number" id="logDist" step="0.1" placeholder="距離 (km)" />
+          <button type="button" id="addLogBtn" class="btn btn-secondary">紀錄</button>
+        </div>
+        <div id="logSummary" class="log-summary"></div>
+        <ul id="logList" class="log-list"></ul>
+      </div>
+    </section>
+
+    <!-- 右側地圖與評估結果 -->
+    <section class="panel map-panel">
+      <!-- 路線搜尋列 -->
+      <div class="card route-card">
+        <div class="route-inputs">
+          <div class="route-field">
+            <span class="pin pin-origin" aria-hidden="true">A</span>
+            <input type="text" id="originInput" placeholder="起點地址或地標（可直接點地圖或定位）" autocomplete="off" />
+            <button type="button" id="useGpsBtn" class="btn-icon" title="使用目前 GPS 位置">◎</button>
+          </div>
+          <div class="route-field">
+            <span class="pin pin-dest" aria-hidden="true">B</span>
+            <input type="text" id="destInput" placeholder="目標地點地址或地標（也可直接點地圖設終點）" autocomplete="off" />
+            <button type="button" id="swapBtn" class="btn-icon" title="起終點互換">⇅</button>
+          </div>
+        </div>
+
+        <div class="route-actions">
+          <label class="checkbox-label">
+            <input type="checkbox" id="roundTripCheck" />
+            <span>計算來回 (×2)</span>
+          </label>
+          <div class="btn-group">
+            <button type="button" id="calcRouteBtn" class="btn btn-primary">計算路線與可達性</button>
+            <a id="openGmapsLink" class="btn btn-outline disabled" href="#" target="_blank" rel="noopener noreferrer">在 Google Maps 開啟</a>
+          </div>
+        </div>
+
+        <div class="manual-override">
+          <span>手動路線距離 / 爬升：</span>
+          <input type="number" id="manualDistInput" min="0" step="0.1" placeholder="距離 km" />
+          <input type="number" id="manualClimbInput" min="0" step="10" placeholder="爬升 m" />
+          <input type="number" id="manualDescentInput" min="0" step="10" placeholder="下降 m" />
+          <button type="button" id="applyManualBtn" class="btn btn-secondary btn-sm">套用</button>
+        </div>
+        <div class="route-status" id="routeStatus">提示：目前使用免 API Key 地圖模式，可直接點地圖設定起終點；若想啟用原生 Google Maps 圖層與地形高度，請點右上角「地圖與 API 設定」。</div>
+      </div>
+
+      <!-- 到達評估結果卡 -->
+      <div class="card verdict-card" id="verdictCard">
+        <div class="verdict-main">
+          <div class="verdict-icon" id="verdictIcon">🧭</div>
+          <div class="verdict-text">
+            <h2 id="verdictTitle">尚未設定目標路線</h2>
+            <p id="verdictDetail">輸入起終點、點擊地圖或手動輸入距離，立即計算目前電壓能不能騎到。</p>
+          </div>
+        </div>
+
+        <div class="route-metrics hidden" id="routeMetrics">
+          <div>
+            <span class="m-label">路線距離</span>
+            <strong id="mDist">--</strong>
+          </div>
+          <div>
+            <span class="m-label">總爬升 / 下降</span>
+            <strong id="mElev">--</strong>
+          </div>
+          <div>
+            <span class="m-label">預估耗電</span>
+            <strong id="mEnergy">--</strong>
+          </div>
+          <div>
+            <span class="m-label">抵達剩餘電量</span>
+            <strong id="mRemain">--</strong>
+          </div>
+          <div>
+            <span class="m-label">預估抵達靜止電壓</span>
+            <strong id="mArrivalV">--</strong>
+          </div>
+          <div>
+            <span class="m-label">預估騎乘時間</span>
+            <strong id="mDuration">--</strong>
+          </div>
+        </div>
+
+        <div class="mode-compare hidden" id="modeCompareWrap">
+          <h3>各模式是否可達</h3>
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th>模式</th>
+                <th>估計剩餘里程</th>
+                <th>本趟耗電</th>
+                <th>抵達電壓</th>
+                <th>結果</th>
+              </tr>
+            </thead>
+            <tbody id="modeCompareBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 地圖容器 -->
+      <div class="card map-card">
+        <div class="map-toolbar">
+          <span class="map-engine-pill" id="mapEnginePill">OSM / OSRM 免金鑰模式</span>
+          <div class="map-click-mode">
+            <button type="button" id="pickOriginBtn" class="chip">點地圖設起點</button>
+            <button type="button" id="pickDestBtn" class="chip active">點地圖設終點</button>
+            <button type="button" id="toggleRangeCircleBtn" class="chip active">顯示續航圈</button>
+          </div>
+        </div>
+        <div id="mapContainer" class="map-container">
+          <div id="leafletMap" class="map-view"></div>
+          <div id="googleMap" class="map-view hidden"></div>
+        </div>
+      </div>
+
+      <!-- 電壓-電量曲線圖 -->
+      <div class="card">
+        <div class="card-header">
+          <h2>13S 鋰電池放電曲線（伏特 ↔ 電量 %）</h2>
+          <span class="tiny-badge">非線性真實曲線</span>
+        </div>
+        <div class="chart-wrap">
+          <svg id="voltageChart" viewBox="0 0 640 210" role="img" aria-label="48V 13S 鋰電池電壓與電量對應曲線圖"></svg>
+        </div>
+        <p class="tiny-note">
+          鋰電池在 46V–51V 之間較平坦，低於 45.5V（約 20%）後電壓會快速下降，並更容易在爬坡或大油門時觸發低壓斷電保護（壓降）。
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <!-- Google Maps API 設定彈窗 -->
+  <div class="modal-backdrop hidden" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="settingsModalTitle">地圖引擎與 Google Maps API 設定</h2>
+        <button type="button" id="closeSettingsBtn" class="btn-icon" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="engine-select">
+          <label class="radio-card">
+            <input type="radio" name="mapEngine" value="osm" checked />
+            <div>
+              <strong>免 API Key 模式（Leaflet + OSRM）</strong>
+              <p>免設定立即可用，支援地址搜尋、地圖點選、單車路線與 Open-Elevation 爬升估算。</p>
+            </div>
+          </label>
+          <label class="radio-card">
+            <input type="radio" name="mapEngine" value="google" />
+            <div>
+              <strong>Google Maps 原生模式</strong>
+              <p>啟用 Google 單車圖層、Places 自動補全、Directions 路線與高精度 Elevation 海拔資料。</p>
+            </div>
+          </label>
+        </div>
+
+        <div class="field" id="gmapsKeyField">
+          <label for="gmapsKeyInput">Google Maps JavaScript API Key</label>
+          <input type="password" id="gmapsKeyInput" placeholder="AIzaSy..." autocomplete="off" />
+          <label class="checkbox-label small-check">
+            <input type="checkbox" id="showKeyCheck" />
+            <span>顯示金鑰</span>
+          </label>
+        </div>
+
+        <div class="info-box">
+          <strong>如何取得 Google Maps API Key：</strong>
+          <ol>
+            <li>前往 Google Cloud Console 建立專案並啟用計費（每月提供免費額度）。</li>
+            <li>啟用 <code>Maps JavaScript API</code>、<code>Places API</code>、<code>Directions API</code>、<code>Elevation API</code>。</li>
+            <li>建議設定 HTTP referrer 限制（例如 <code>http://localhost:8080/*</code>）。</li>
+            <li>金鑰只會保存在你的瀏覽器 <code>localStorage</code> 中，不會上傳至其他伺服器。</li>
+          </ol>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="clearGmapsKeyBtn" class="btn btn-outline">清除金鑰</button>
+        <button type="button" id="saveSettingsBtn" class="btn btn-primary">儲存並套用</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="app.js"></script>
+</body>
+</html>
